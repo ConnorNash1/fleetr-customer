@@ -2478,8 +2478,11 @@
         goTo('s7');
         return;
       }
-      sizeCanvas();
+      // Review and sign again, now that it is known whether a hold applies.
+      // The pad is sized once its screen shows: hidden, it measures nothing.
+      buildContract();
       goTo('s6');
+      sizeCanvas();
     }
     // ── The card rules (Nov 25) ──
     // Card payments off: card-setup says no, and there is no card step. On:
@@ -2519,10 +2522,18 @@
         : `You'll only be charged if there are extras like fuel or extra days.` };
     }
     let cardRequired = false;
+    // The hold Review and sign shows under Total (Nov 30): the same estimate
+    // and deposit the card step says, once a card is on file for it. Null
+    // when no hold applies (cards off, nothing to hold, or Not now).
+    let cardHold = null, cardHoldTerms = null;
+    function setCardHold(onFile) {
+      cardHold = onFile && cardHoldTerms ? cardHoldTerms : null;
+    }
     // True when the card screen is shown; false to carry straight on.
     async function showCardScreen(mode) {
       cardMode = mode;
       cardRequired = false;
+      cardHoldTerms = null; setCardHold(false);
       if (!customerSession || !customerSession.proof) return false;
       let d = null;
       try { d = await stripeRenter('card-setup'); } catch (e) { d = null; }
@@ -2532,6 +2543,10 @@
       // so a rental is never let through without one when one is needed.
       const rule = cardRule(portion == null ? 1 : portion, d.deposit, d.billToHold);
       if (rule.need === 'none') return false;
+      const dep = Math.max(0, Number(d.deposit) || 0);
+      cardHoldTerms = portion == null ? null : { estimate: Math.max(0, portion), deposit: dep, held: Math.max(0, portion) + dep };
+      if (cardHoldTerms && !(cardHoldTerms.held > 0)) cardHoldTerms = null;
+      setCardHold(!!(d.card && d.card.last4));
       cardRequired = rule.need === 'required';
       sCardError.textContent = '';
       sCardSkip.hidden = mode === 'standalone' || cardRequired;
@@ -2549,7 +2564,10 @@
         cardStripe = StripeJs(d.publishableKey, { stripeAccount: d.accountId });
         cardElements = cardStripe.elements({ clientSecret: d.clientSecret, appearance: {
           theme: 'stripe', variables: { colorPrimary: '#1F1E1D', colorText: '#1F1E1D', colorDanger: '#B42318', fontFamily: 'Inter, system-ui, sans-serif', borderRadius: '10px', spacingUnit: '4px' } } });
-        const el = cardElements.create('payment', { layout: 'tabs', wallets: { applePay: 'auto', googlePay: 'auto' } });
+        // Nov 30: Link off, so only the card fields show; and the rental
+        // company named in the card's authorization text, not fleetr.
+        const el = cardElements.create('payment', { layout: 'tabs', wallets: { applePay: 'auto', googlePay: 'auto', link: 'never' },
+          business: { name: d.companyName || 'the rental company' } });
         document.getElementById('cardElement').innerHTML = '';
         el.mount('#cardElement');
       } catch (e) {
@@ -2570,6 +2588,7 @@
           body: JSON.stringify({ ...customerSession.proof, setupIntent: setupIntent.id, from: cardMode === 'standalone' ? 'fleetr.ai' : 'checkin' }) });
         const out = await res.json().catch(() => null);
         if (!out || !out.ok) { sCardError.textContent = 'Your card was accepted by Stripe but could not be linked to this rental. Try again.'; return; }
+        setCardHold(true);
         afterCard();
       } catch (e) {
         sCardError.textContent = 'Could not reach the payments service. Check your connection and try again.';
@@ -2578,7 +2597,7 @@
       }
     });
     // Not now: only where the card is optional (never shown when required).
-    sCardSkip.addEventListener('click', () => { if (!cardRequired) afterCard(); });
+    sCardSkip.addEventListener('click', () => { if (!cardRequired) { setCardHold(false); afterCard(); } });
     document.getElementById('sCardBack').addEventListener('click', () => goTo(cardMode === 'standalone' ? 'sFind' : (insuranceShown() ? 'sIns' : protectionShown() ? 'sProt' : 's4')));
 
     // Back from a paid link: the amount and the company it was paid to, as
@@ -4114,8 +4133,10 @@
       buildContract();
       // A card first, if the company takes cards and none is saved yet.
       if (await showCardScreen('pickup')) return;
-      sizeCanvas();
+      // Built again: the card step has said whether a hold applies.
+      buildContract();
       goTo('s6');
+      sizeCanvas();
     }
 
     // The rental agreement's first line: the same fuel, or the branch's
@@ -4215,13 +4236,12 @@
         ['Daily rate', money(rate)],
       ]));
 
-      // One line under the Coverages heading, not "Coverages" twice.
-      summary.appendChild(card('Coverages', vehicle?.switchPickup
+      // One line under the Coverages heading, not "Coverages" twice. None
+      // offered: no Coverages section at all (Nov 30).
+      if (vehicle?.switchPickup || insuranceShown() || coverages.length) summary.appendChild(card('Coverages', vehicle?.switchPickup
         ? [['Cover', 'As on your rental agreement']]
         : insuranceShown() ? [['Cover', 'Your own insurance']]
-        : coverages.length
-          ? coverages.map(c => [c.name, c.accepted ? `${money(c.price)} per day` : 'Declined'])
-          : [['Cover', 'None offered']]));
+        : coverages.map(c => [c.name, c.accepted ? `${money(c.price)} per day` : 'Declined'])));
 
       const damage = coverages.filter(c => c.accepted && c.damage);
       if (damage.length) summary.appendChild(card('What you pay for damage', damage.map(c => [c.name, c.damage])));
@@ -4257,6 +4277,25 @@
       }
       summary.appendChild(charges);
 
+      // The card hold (Nov 30), with the card step's own amounts: shown only
+      // when a hold applies, under Total.
+      if (cardHold) {
+        const h = el('div', 'protection-card card-hold');
+        h.appendChild(el('div', 'protection-card__name', 'Card hold'));
+        [cardHold.estimate > 0 ? ['Estimated total', dollars(cardHold.estimate)] : null,
+         cardHold.deposit > 0 ? ['Damage deposit', dollars(cardHold.deposit)] : null,
+         ['Amount held', dollars(cardHold.held), true]].filter(Boolean).forEach(([label, value, bold]) => {
+          const r = el('div', 'charge-row');
+          r.appendChild(el('span', bold ? 'protection-card__name' : null, label));
+          r.appendChild(el('span', bold ? 'protection-card__name' : 'protection-card__price', value));
+          h.appendChild(r);
+        });
+        h.appendChild(el('p', 'protection-card__wording', cardHold.estimate > 0
+          ? 'You won\u2019t be charged now. The final total is charged when you return the car, and the rest of the hold is released.'
+          : 'You won\u2019t be charged now. You\u2019re only charged at return if there are extras like fuel or extra days, and the rest of the hold is released.'));
+        summary.appendChild(h);
+      }
+
       // The rental agreement, folded away until tapped: the fuel line, the
       // protection declined if any, then the company's contract terms.
       const acks = document.getElementById('contractAcks');
@@ -4285,28 +4324,22 @@
     const clearSigBtn    = document.getElementById('clearSigBtn');
     let drawing  = false;
     let hasSig   = false;
+    // The signature as strokes (Nov 30), each a list of points from 0 to 1
+    // across and down the pad, so it can be drawn again at any size. Setting
+    // the canvas's width wipes it, and the resize that ran on every scroll on
+    // a phone (the address bar showing and hiding) and on every rotation
+    // wiped the signature with it. Only Clear removes it now.
+    let sigStrokes = [];
+    let sigStroke  = null;
 
     function sizeCanvas() {
       const wrap = canvas.parentElement;
-      canvas.width = wrap.clientWidth || 400;
+      const width = wrap.clientWidth || 400;
+      // A pad that is hidden measures 0: left as it is, signature and all.
+      if (!wrap.clientWidth && canvas.width) { redrawSig(); return; }
+      if (canvas.width !== width) canvas.width = width;
+      redrawSig();
     }
-
-    function getPos(e) {
-      const rect = canvas.getBoundingClientRect();
-      const src  = e.touches ? e.touches[0] : e;
-      return {
-        x: (src.clientX - rect.left) * (canvas.width  / rect.width),
-        y: (src.clientY - rect.top)  * (canvas.height / rect.height),
-      };
-    }
-
-    canvas.addEventListener('mousedown',  e => { e.preventDefault(); drawing = true; const p = getPos(e); ctx.beginPath(); ctx.moveTo(p.x, p.y); });
-    canvas.addEventListener('mousemove',  e => { e.preventDefault(); if (!drawing) return; hasSig = true; sigPlaceholder.style.display = 'none'; clearSigBtn.hidden = false; styleSig(); const p = getPos(e); ctx.lineTo(p.x, p.y); ctx.stroke(); });
-    canvas.addEventListener('mouseup',    e => { e.preventDefault(); drawing = false; });
-    canvas.addEventListener('mouseleave', e => { drawing = false; });
-    canvas.addEventListener('touchstart', e => { e.preventDefault(); drawing = true; const p = getPos(e); ctx.beginPath(); ctx.moveTo(p.x, p.y); }, { passive: false });
-    canvas.addEventListener('touchmove',  e => { e.preventDefault(); if (!drawing) return; hasSig = true; sigPlaceholder.style.display = 'none'; clearSigBtn.hidden = false; styleSig(); const p = getPos(e); ctx.lineTo(p.x, p.y); ctx.stroke(); }, { passive: false });
-    canvas.addEventListener('touchend',   e => { e.preventDefault(); drawing = false; }, { passive: false });
 
     function styleSig() {
       ctx.strokeStyle = '#1F1E1D';
@@ -4315,7 +4348,66 @@
       ctx.lineJoin    = 'round';
     }
 
+    function drawStroke(points) {
+      if (!points.length) return;
+      styleSig();
+      ctx.beginPath();
+      ctx.moveTo(points[0][0] * canvas.width, points[0][1] * canvas.height);
+      if (points.length === 1) ctx.lineTo(points[0][0] * canvas.width + 0.1, points[0][1] * canvas.height);
+      for (let i = 1; i < points.length; i++) ctx.lineTo(points[i][0] * canvas.width, points[i][1] * canvas.height);
+      ctx.stroke();
+    }
+
+    function redrawSig() {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      sigStrokes.forEach(drawStroke);
+    }
+
+    function getPos(src) {
+      const rect = canvas.getBoundingClientRect();
+      return [
+        Math.min(1, Math.max(0, (src.clientX - rect.left) / (rect.width || 1))),
+        Math.min(1, Math.max(0, (src.clientY - rect.top) / (rect.height || 1))),
+      ];
+    }
+
+    // One finger, or the mouse, signs. A second finger (a pinch or a two
+    // finger scroll over the pad) ends the stroke and draws nothing.
+    function startStroke(src) { drawing = true; sigStroke = [getPos(src)]; }
+    function moveStroke(src) {
+      if (!drawing || !sigStroke) return;
+      const p = getPos(src), last = sigStroke[sigStroke.length - 1];
+      sigStroke.push(p);
+      if (sigStroke.length === 2) sigStrokes.push(sigStroke);
+      hasSig = true; sigPlaceholder.style.display = 'none'; clearSigBtn.hidden = false;
+      styleSig();
+      ctx.beginPath();
+      ctx.moveTo(last[0] * canvas.width, last[1] * canvas.height);
+      ctx.lineTo(p[0] * canvas.width, p[1] * canvas.height);
+      ctx.stroke();
+    }
+    function endStroke() { drawing = false; sigStroke = null; }
+
+    canvas.addEventListener('mousedown',  e => { e.preventDefault(); startStroke(e); });
+    canvas.addEventListener('mousemove',  e => { e.preventDefault(); moveStroke(e); });
+    canvas.addEventListener('mouseup',    e => { e.preventDefault(); endStroke(); });
+    canvas.addEventListener('mouseleave', () => endStroke());
+    canvas.addEventListener('touchstart', e => {
+      e.preventDefault();
+      if (e.touches.length !== 1) { endStroke(); return; }
+      startStroke(e.touches[0]);
+    }, { passive: false });
+    canvas.addEventListener('touchmove',  e => {
+      e.preventDefault();
+      if (e.touches.length !== 1) { endStroke(); return; }
+      moveStroke(e.touches[0]);
+    }, { passive: false });
+    canvas.addEventListener('touchend',    e => { e.preventDefault(); endStroke(); }, { passive: false });
+    canvas.addEventListener('touchcancel', () => endStroke());
+
     clearSigBtn.addEventListener('click', () => {
+      sigStrokes = [];
+      sigStroke = null;
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       hasSig = false;
       sigPlaceholder.style.display = '';
