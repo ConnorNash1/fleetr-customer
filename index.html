@@ -3064,6 +3064,15 @@
         flowType = 'pickup';
         return false;
       }
+      // Dec 1 (rental-profit): a vehicle at 100,000 km is never rented
+      // again. complete_pickup refuses it as km_limit; the renter is told
+      // here, as soon as its plate is in, with the same words.
+      if (vehicle?.kmLimitReached) {
+        carError.textContent = writeErrorMessage('km_limit');
+        vehicle = null;
+        flowType = 'pickup';
+        return false;
+      }
       contractVehicle = null;
       configureFlow();
       buildDamageScreen();
@@ -4586,6 +4595,7 @@
     // complete_return give.
     const WRITE_ERROR_MESSAGES = {
       needs_pm:                    'This vehicle is due for maintenance and cannot go out yet. Please see a member of staff.',
+      km_limit:                    'This vehicle has reached 100,000 km and can\'t be rented.',
       already_processed:           'This reservation has already been picked up. Please see a member of staff.',
       vehicle_not_found:           'We could not match this vehicle to your reservation. Please see a member of staff.',
       not_open:                    'This rental is not open, so it cannot be returned here. Please see a member of staff.',
