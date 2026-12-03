@@ -3880,7 +3880,6 @@
         btn.disabled = false;
         if (!loaded) { err.textContent = 'Unable to connect. Please try again.'; return; }
       }
-      if (insuranceShown()) { goTo('sIns'); return; }
       if (protectionShown()) {
         renderProtection();
         goTo('sProt');
@@ -3913,16 +3912,26 @@
     }
 
     function protectionShown() {
-      return flowType === 'pickup' && !isSwitchPickup() && !insuranceRequired
+      return flowType === 'pickup' && !isSwitchPickup()
         && Array.isArray(protectionOffer) && protectionOffer.length > 0;
     }
 
-    // Where the branch asks renters to bring their own insurance, Your
-    // insurance takes the place of Protection. The details are saved once the
-    // rental is open (save_rental_insurance), the card photo with its photos.
+    // Dec 3: Your insurance follows Protection, and only where the company
+    // asks renters for their own insurance (its setting, off to start:
+    // insuranceRequired, from lookup_insurance_required) and the renter
+    // declined its protection: at least one optional product, every optional
+    // one declined. A required product is included either way. The details
+    // are saved once the rental is open (save_rental_insurance, which checks
+    // the same), the card photo with its photos.
     const INSURANCE_ACK_LINE = 'I have my own auto insurance that covers this rental, and I am responsible for any damage to the vehicle.';
+    function protectionDeclined() {
+      const optional = (protectionOffer || []).filter(p => !p.required);
+      return optional.length > 0
+        && optional.every(p => (protectionAnswers[String(p.productId)] || {}).accepted === false);
+    }
     function insuranceShown() {
-      return flowType === 'pickup' && !isSwitchPickup() && insuranceRequired;
+      return flowType === 'pickup' && !isSwitchPickup() && insuranceRequired
+        && protectionShown() && protectionDeclined();
     }
 
     // Insurer name, plus the policy number or the photo. Which field to mark.
@@ -3957,7 +3966,7 @@
       thumb.hidden = false;
       document.getElementById('insPolicyError').textContent = '';
     });
-    document.getElementById('sInsBack').addEventListener('click', () => goTo('s4'));
+    document.getElementById('sInsBack').addEventListener('click', () => goTo('sProt'));
     document.getElementById('sInsNext').addEventListener('click', () => {
       const problem = insuranceProblem({
         company: document.getElementById('insCompanyInput').value,
@@ -4083,6 +4092,7 @@
     document.getElementById('sProtNext').addEventListener('click', () => {
       if (!(protectionOffer || []).every(protectionAnswered)) return;
       document.getElementById('sProtError').textContent = '';
+      if (insuranceShown()) { goTo('sIns'); return; }
       openContract();
     });
     document.getElementById('sProtBack').addEventListener('click', () => goTo('s4'));
